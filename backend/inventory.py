@@ -1,0 +1,80 @@
+
+import sqlite3
+from datetime import date
+from database import get_connection
+
+
+def get_inventory():
+    """Return all supplies and their usable stock quantities."""
+
+    connection = get_connection()
+
+    inventory = connection.execute("""
+        SELECT
+            s.supply_id,
+            s.name,
+            s.category,
+            s.unit,
+            s.reorder_point,
+            s.target_stock,
+            s.unit_price,
+            s.preferred_supplier_id,
+
+            COALESCE(SUM(
+                CASE
+                    WHEN b.expiration_date >= date('now')
+                    THEN b.quantity
+                    ELSE 0
+                END
+            ), 0) AS current_stock
+
+        FROM supplies s
+
+        LEFT JOIN batches b
+            ON s.supply_id = b.supply_id
+
+        GROUP BY s.supply_id
+
+        ORDER BY s.name
+    """).fetchall()
+
+    connection.close()
+
+    return [dict(item) for item in inventory]
+
+
+def get_low_stock():
+    """Return supplies that have reached their reorder point."""
+
+    inventory = get_inventory()
+
+    low_stock = []
+
+    for item in inventory:
+        if item["current_stock"] <= item["reorder_point"]:
+            low_stock.append(item)
+
+    return low_stock
+
+
+if __name__ == "__main__":
+
+    print("\nHOSPITAL INVENTORY")
+    print("------------------")
+
+    for item in get_inventory():
+        print(
+            f'{item["name"]}: '
+            f'{item["current_stock"]} {item["unit"]}'
+        )
+
+    print("\nLOW STOCK ALERTS")
+    print("----------------")
+
+    for item in get_low_stock():
+        print(
+            f'{item["name"]}: '
+            f'{item["current_stock"]} remaining '
+            f'(Reorder point: {item["reorder_point"]})'
+        )
+
