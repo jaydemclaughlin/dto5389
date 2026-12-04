@@ -1,4 +1,5 @@
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends
 
 from inventory import get_inventory, get_low_stock
@@ -10,11 +11,28 @@ from procurement_api import (
     get_authenticated_user
 )
 
+from seed_data import add_sample_data
+from authentication import create_demo_users
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Initialize the database and demo data on startup
+    print("Initializing MediStock database...")
+
+    add_sample_data()
+    create_demo_users()
+
+    print("MediStock database is ready!")
+
+    yield
+
 
 app = FastAPI(
     title="Smart Hospital Inventory Management",
     description="API for managing hospital medical supplies",
-    version="1.0"
+    version="1.0",
+    lifespan=lifespan
 )
 
 # Connect the procurement API
