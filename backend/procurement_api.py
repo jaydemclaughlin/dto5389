@@ -11,6 +11,7 @@ from authentication import (
 
 
 
+
 from procurement import (
     get_suppliers,
     get_restocking_recommendations,
@@ -20,7 +21,11 @@ from procurement import (
     assign_preferred_supplier,
     create_purchase_order,
     get_purchase_orders,
-    get_purchase_order_details
+    get_purchase_order_details,
+    approve_purchase_order,
+    reject_purchase_order,
+    verify_purchase_order_approval,
+    receive_delivery
 )
 
 router = APIRouter(tags=["Procurement"])
@@ -56,6 +61,19 @@ class PurchaseOrderItemRequest(BaseModel):
 class PurchaseOrderCreateRequest(BaseModel):
     supplier_id: int = Field(gt=0)
     items: list[PurchaseOrderItemRequest] = Field(min_length=1)
+
+
+class RejectOrderRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class DeliveryReceiveRequest(BaseModel):
+    supply_id: int = Field(gt=0)
+    quantity: int = Field(gt=0, strict=True)
+    batch_number: str = Field(min_length=1)
+    expiration_date: str = Field(
+        pattern=r"^\d{4}-\d{2}-\d{2}$"
+    )
 
 # Verify authentication token
 def get_authenticated_user(
@@ -301,6 +319,114 @@ def purchase_order_details(
             detail=str(error)
         )
 
+
+# Approve and digitally sign a purchase order
+@router.post("/purchase-orders/{order_id}/approve")
+def approve_order(
+    order_id: int,
+    user: dict = Depends(
+        require_api_role("Department Manager")
+    )
+):
+
+    try:
+        return approve_purchase_order(
+            order_id=order_id,
+            manager_id=user["user_id"]
+        )
+
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=403,
+            detail=str(error)
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+# Reject a purchase order
+@router.post("/purchase-orders/{order_id}/reject")
+def reject_order(
+    order_id: int,
+    request: RejectOrderRequest,
+    user: dict = Depends(
+        require_api_role("Department Manager")
+    )
+):
+
+    try:
+        return reject_purchase_order(
+            order_id=order_id,
+            manager_id=user["user_id"],
+            reason=request.reason
+        )
+
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=403,
+            detail=str(error)
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+# Verify the stored digital signature
+@router.get("/purchase-orders/{order_id}/verify")
+def verify_order_signature(
+    order_id: int,
+    user: dict = Depends(get_authenticated_user)
+):
+
+    try:
+        get_purchase_order_details(order_id)
+
+        return verify_purchase_order_approval(
+            order_id
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=404,
+            detail=str(error)
+        )
+
+# Record an incoming delivery
+@router.post("/purchase-orders/{order_id}/receive")
+def receive_order(
+    order_id: int,
+    request: DeliveryReceiveRequest,
+    user: dict = Depends(
+        require_api_role("Inventory Receiver")
+    )
+):
+
+    try:
+        return receive_delivery(
+            order_id=order_id,
+            receiver_id=user["user_id"],
+            supply_id=request.supply_id,
+            quantity=request.quantity,
+            batch_number=request.batch_number,
+            expiration_date=request.expiration_date
+        )
+
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=403,
+            detail=str(error)
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
 
 # Temporary application for independent testing
 app = FastAPI(
