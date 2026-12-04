@@ -3,39 +3,40 @@ from database import get_connection
 
 
 def get_expiration_alerts(days=30):
-    """Find batches that are expired or expiring soon."""
+    """Find expired batches and batches expiring within the selected number of days."""
 
     connection = get_connection()
 
-    alerts = connection.execute("""
-        SELECT
-            b.batch_id,
-            b.batch_number,
-            s.name AS supply_name,
-            b.quantity,
-            b.expiration_date,
+    try:
+        alerts = connection.execute("""
+            SELECT
+                b.batch_id,
+                b.batch_number,
+                s.name AS supply_name,
+                b.quantity,
+                b.expiration_date,
 
-            CASE
-                WHEN b.expiration_date < date('now')
-                    THEN 'Expired'
-                WHEN b.expiration_date <= date('now', ?)
-                    THEN 'Expiring Soon'
-                ELSE 'Safe'
-            END AS alert_status
+                CASE
+                    WHEN b.expiration_date < date('now')
+                        THEN 'Expired'
+                    ELSE 'Expiring Soon'
+                END AS alert_status
 
-        FROM batches b
+            FROM batches b
 
-        JOIN supplies s
-            ON b.supply_id = s.supply_id
+            JOIN supplies s
+                ON b.supply_id = s.supply_id
 
-        WHERE b.expiration_date <= date('now', ?)
+            WHERE b.quantity > 0
+              AND b.expiration_date <= date('now', ?)
 
-        ORDER BY b.expiration_date
-    """, (f"+{days} days", f"+{days} days")).fetchall()
+            ORDER BY b.expiration_date
+        """, (f"+{days} days",)).fetchall()
 
-    connection.close()
+        return [dict(alert) for alert in alerts]
 
-    return [dict(alert) for alert in alerts]
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":
@@ -56,4 +57,3 @@ if __name__ == "__main__":
             f'Expires: {alert["expiration_date"]} | '
             f'Status: {alert["alert_status"]}'
         )
-

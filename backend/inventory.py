@@ -5,7 +5,7 @@ from database import get_connection
 
 
 def get_inventory():
-    """Return all supplies and their usable stock quantities."""
+    """Return all supplies and their usable remaining stock."""
 
     connection = get_connection()
 
@@ -26,6 +26,16 @@ def get_inventory():
                     THEN b.quantity
                     ELSE 0
                 END
+            ), 0)
+            -
+            COALESCE((
+                SELECT SUM(t.quantity)
+                FROM transactions t
+                JOIN batches tb
+                    ON t.batch_id = tb.batch_id
+                WHERE tb.supply_id = s.supply_id
+                  AND tb.expiration_date >= date('now')
+                  AND t.transaction_type = 'Usage'
             ), 0) AS current_stock
 
         FROM supplies s
@@ -77,4 +87,3 @@ if __name__ == "__main__":
             f'{item["current_stock"]} remaining '
             f'(Reorder point: {item["reorder_point"]})'
         )
-

@@ -1,5 +1,4 @@
-
-from fastapi import APIRouter, FastAPI, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
@@ -428,10 +427,4 @@ def receive_order(
             detail=str(error)
         )
 
-# Temporary application for independent testing
-app = FastAPI(
-    title="Hospital Procurement API",
-    version="1.0"
-)
 
-app.include_router(router)
