@@ -1,9 +1,15 @@
 
 from database import get_connection
-from inventory import get_low_stock
+from forecasting import get_demand_forecast
+from math import ceil
 from datetime import date, timedelta
 from decimal import Decimal
 from signatures import sign_order, verify_signature, hash_purchase_order
+
+
+# --------------------------------------------------
+# SUPPLIER MANAGEMENT
+# --------------------------------------------------
 
 def get_suppliers():
     """Retrieve all suppliers from the database."""
@@ -26,6 +32,7 @@ def get_suppliers():
 
     finally:
         connection.close()
+
 
 def add_supplier(supplier_name, contact_email, phone, lead_time_days):
     """Add a new supplier to the database."""
@@ -52,6 +59,7 @@ def add_supplier(supplier_name, contact_email, phone, lead_time_days):
     finally:
         connection.close()
 
+
 def update_supplier_contact(supplier_id, contact_email, phone):
     """Update the contact information of an existing supplier."""
 
@@ -74,6 +82,7 @@ def update_supplier_contact(supplier_id, contact_email, phone):
     finally:
         connection.close()
 
+
 def get_supplier_lead_time(supplier_id):
     """Retrieve the delivery lead time of a supplier."""
 
@@ -93,6 +102,7 @@ def get_supplier_lead_time(supplier_id):
 
     finally:
         connection.close()
+
 
 def assign_preferred_supplier(supply_id, supplier_id):
     """Associate a medical supply with its preferred supplier."""
@@ -124,6 +134,11 @@ def assign_preferred_supplier(supply_id, supplier_id):
 
     finally:
         connection.close()
+
+
+# --------------------------------------------------
+# OUTSTANDING PURCHASE ORDER QUANTITIES
+# --------------------------------------------------
 
 def get_outstanding_order_quantity(supply_id):
     """Calculate quantities already ordered but not yet received."""
@@ -157,31 +172,66 @@ def get_outstanding_order_quantity(supply_id):
         connection.close()
 
 
-def get_restocking_recommendations():
-    """Generate purchase recommendations for low-stock supplies."""
+# --------------------------------------------------
+# RESTOCKING RECOMMENDATIONS
+# --------------------------------------------------
 
-    low_stock_items = get_low_stock()
+def get_restocking_recommendations():
+    """Generate purchase recommendations using demand forecasts."""
+
+    forecasts = get_demand_forecast()
+
+    connection = get_connection()
+
+    try:
+        supplies = connection.execute("""
+            SELECT
+                supply_id,
+                name,
+                unit,
+                reorder_point,
+                target_stock,
+                preferred_supplier_id,
+                unit_price
+            FROM supplies
+        """).fetchall()
+
+        supply_lookup = {
+            item["supply_id"]: dict(item)
+            for item in supplies
+        }
+
+    finally:
+        connection.close()
+
     recommendations = []
 
-    for item in low_stock_items:
+    for item in forecasts:
 
-        
+        if not item["reorder_needed"]:
+            continue
+
+        supply_id = item["supply_id"]
+        supply = supply_lookup.get(supply_id)
+
+        if supply is None:
+            continue
+
         outstanding_quantity = get_outstanding_order_quantity(
-            item["supply_id"]
+            supply_id
         )
 
         suggested_quantity = max(
             0,
-            item["target_stock"]
-            - item["current_stock"]
-            - outstanding_quantity
+            ceil(
+                item["suggested_order_quantity"] - outstanding_quantity
+            )
         )
-  
 
         if suggested_quantity == 0:
             continue
 
-        supplier_id = item["preferred_supplier_id"]
+        supplier_id = supply["preferred_supplier_id"]
 
         supplier = (
             get_supplier_lead_time(supplier_id)
@@ -189,19 +239,20 @@ def get_restocking_recommendations():
             else None
         )
 
-        unit_price = item["unit_price"] or 0
+        unit_price = supply["unit_price"] or 0
 
         estimated_cost = round(
             suggested_quantity * unit_price, 2
         )
 
         recommendations.append({
-            "supply_id": item["supply_id"],
-            "supply_name": item["name"],
-            "unit": item["unit"],
+            "supply_id": supply_id,
+            "supply_name": supply["name"],
+            "unit": supply["unit"],
             "current_stock": item["current_stock"],
             "reorder_point": item["reorder_point"],
             "target_stock": item["target_stock"],
+            "monthly_demand": item["estimated_monthly_demand"],
             "suggested_quantity": suggested_quantity,
             "preferred_supplier_id": supplier_id,
             "supplier_name": (
@@ -217,6 +268,11 @@ def get_restocking_recommendations():
         })
 
     return recommendations
+
+
+# --------------------------------------------------
+# CREATE PURCHASE ORDERS
+# --------------------------------------------------
 
 def create_purchase_order(supplier_id, created_by, items):
     """Create a purchase order with one or more supplies."""
@@ -242,7 +298,7 @@ def create_purchase_order(supplier_id, created_by, items):
                 "Only inventory employees can create purchase orders."
             )
 
-        # Verify the supplier
+        # Verify the selected supplier
         supplier = connection.execute("""
             SELECT supplier_id, lead_time_days
             FROM suppliers
@@ -285,10 +341,8 @@ def create_purchase_order(supplier_id, created_by, items):
             if supply is None:
                 raise ValueError("Medical supply not found.")
 
-            if supply["preferred_supplier_id"] != supplier_id:
-                raise ValueError(
-                    f'{supply["name"]} has a different preferred supplier.'
-                )
+            # Employees can now select any valid supplier.
+            # The preferred supplier remains a recommendation only.
 
             if supply["unit_price"] is None or supply["unit_price"] < 0:
                 raise ValueError("Invalid unit price.")
@@ -382,6 +436,11 @@ def create_purchase_order(supplier_id, created_by, items):
     finally:
         connection.close()
 
+
+# --------------------------------------------------
+# PURCHASE ORDER HISTORY
+# --------------------------------------------------
+
 def get_purchase_orders():
     """Retrieve all purchase orders with supplier and employee details."""
 
@@ -414,6 +473,7 @@ def get_purchase_orders():
 
     finally:
         connection.close()
+
 
 def get_purchase_order_details(order_id):
     """Retrieve a purchase order and its individual items."""
@@ -475,6 +535,11 @@ def get_purchase_order_details(order_id):
 
     finally:
         connection.close()
+
+
+# --------------------------------------------------
+# MANAGER APPROVAL AND DIGITAL SIGNATURES
+# --------------------------------------------------
 
 def approve_purchase_order(order_id, manager_id):
     """Approve and digitally sign a purchase order."""
@@ -579,6 +644,7 @@ def approve_purchase_order(order_id, manager_id):
     finally:
         connection.close()
 
+
 def reject_purchase_order(order_id, manager_id, reason):
     """Reject a pending purchase order."""
 
@@ -671,6 +737,7 @@ def reject_purchase_order(order_id, manager_id, reason):
     finally:
         connection.close()
 
+
 def verify_purchase_order_approval(order_id):
     """Verify the stored digital signature of an approved order."""
 
@@ -717,34 +784,10 @@ def verify_purchase_order_approval(order_id):
     finally:
         connection.close()
 
-    print("\nTEST UNAUTHORIZED APPROVAL")
-    print("--------------------------")
 
-    try:
-        print(approve_purchase_order(1, 1))
-    except PermissionError as error:
-        print("Access denied:", error)
-
-    print("\nTEST MANAGER APPROVAL")
-    print("---------------------")
-
-    order = get_purchase_order_details(1)
-
-    if order["status"] == "Pending Approval":
-        print(approve_purchase_order(1, 2))
-    else:
-        print("Current order status:", order["status"])
-
-    print("\nVERIFY STORED DIGITAL SIGNATURE")
-    print("-------------------------------")
-
-    print(verify_purchase_order_approval(1))
-
-    print("\nUPDATED PURCHASE ORDER STATUS")
-    print("-----------------------------")
-
-    print(get_purchase_order_details(1)["status"])
-
+# --------------------------------------------------
+# DELIVERY RECEIVING AND INVENTORY UPDATES
+# --------------------------------------------------
 
 def receive_delivery(
     order_id,
@@ -984,8 +1027,12 @@ def receive_delivery(
 
     finally:
         connection.close()
-   
-# Test supplier management
+
+
+# --------------------------------------------------
+# BASIC TESTING
+# --------------------------------------------------
+
 if __name__ == "__main__":
 
     print("\nHOSPITAL SUPPLIERS")
@@ -997,6 +1044,7 @@ if __name__ == "__main__":
             f'{supplier["supplier_name"]} | '
             f'Lead time: {supplier["lead_time_days"]} days'
         )
+
     print("\nSUPPLIER LEAD TIME")
     print("------------------")
     print(get_supplier_lead_time(2))
@@ -1013,7 +1061,7 @@ if __name__ == "__main__":
             f'Supplier: {item["supplier_name"]} | '
             f'Estimated cost: ${item["estimated_cost"]:.2f}'
         )
-    
+
     print("\nCREATE PURCHASE ORDER")
     print("---------------------")
 
@@ -1048,7 +1096,7 @@ if __name__ == "__main__":
         print(get_purchase_order_details(
             orders[0]["order_id"]
         ))
-    
+
     print("\nTEST UNAUTHORIZED APPROVAL")
     print("--------------------------")
 
@@ -1077,7 +1125,6 @@ if __name__ == "__main__":
 
     print(get_purchase_order_details(1)["status"])
 
-
     print("\nTEST UNAUTHORIZED RECEIVING")
     print("----------------------------")
 
@@ -1093,7 +1140,7 @@ if __name__ == "__main__":
 
     except PermissionError as error:
         print("Access denied:", error)
-    
+
     print("\nTEST PARTIAL DELIVERY")
     print("---------------------")
 
@@ -1142,7 +1189,7 @@ if __name__ == "__main__":
 
         except ValueError as error:
             print("Delivery rejected:", error)
-    
+
     print("\nCOMPLETE REMAINING DELIVERIES")
     print("-----------------------------")
 
@@ -1179,9 +1226,3 @@ if __name__ == "__main__":
     print("----------------------------")
 
     print(verify_purchase_order_approval(1))
-
-
-
-
-
-

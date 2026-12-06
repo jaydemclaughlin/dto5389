@@ -1,56 +1,60 @@
 
-import sqlite3
-from datetime import date
 from database import get_connection
 
 
 def get_inventory():
-    """Return all supplies and their usable remaining stock."""
+    """Return all supplies and their usable remaining stock.
+
+    Expired batches are excluded from usable inventory.
+    A batch is considered expired on its expiration date.
+    """
 
     connection = get_connection()
 
-    inventory = connection.execute("""
-        SELECT
-            s.supply_id,
-            s.name,
-            s.category,
-            s.unit,
-            s.reorder_point,
-            s.target_stock,
-            s.unit_price,
-            s.preferred_supplier_id,
+    try:
+        inventory = connection.execute("""
+            SELECT
+                s.supply_id,
+                s.name,
+                s.category,
+                s.unit,
+                s.reorder_point,
+                s.target_stock,
+                s.unit_price,
+                s.preferred_supplier_id,
 
-            COALESCE(SUM(
-                CASE
-                    WHEN b.expiration_date >= date('now')
-                    THEN b.quantity
-                    ELSE 0
-                END
-            ), 0)
-            -
-            COALESCE((
-                SELECT SUM(t.quantity)
-                FROM transactions t
-                JOIN batches tb
-                    ON t.batch_id = tb.batch_id
-                WHERE tb.supply_id = s.supply_id
-                  AND tb.expiration_date >= date('now')
-                  AND t.transaction_type = 'Usage'
-            ), 0) AS current_stock
+                COALESCE(SUM(
+                    CASE
+                        WHEN date(b.expiration_date) > date('now')
+                        THEN b.quantity
+                        ELSE 0
+                    END
+                ), 0)
+                -
+                COALESCE((
+                    SELECT SUM(t.quantity)
+                    FROM transactions t
+                    JOIN batches tb
+                        ON t.batch_id = tb.batch_id
+                    WHERE tb.supply_id = s.supply_id
+                      AND date(tb.expiration_date) > date('now')
+                      AND t.transaction_type = 'Usage'
+                ), 0) AS current_stock
 
-        FROM supplies s
+            FROM supplies s
 
-        LEFT JOIN batches b
-            ON s.supply_id = b.supply_id
+            LEFT JOIN batches b
+                ON s.supply_id = b.supply_id
 
-        GROUP BY s.supply_id
+            GROUP BY s.supply_id
 
-        ORDER BY s.name
-    """).fetchall()
+            ORDER BY s.name
+        """).fetchall()
 
-    connection.close()
+        return [dict(item) for item in inventory]
 
-    return [dict(item) for item in inventory]
+    finally:
+        connection.close()
 
 
 def get_low_stock():

@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends
 
+from database import create_tables
 from inventory import get_inventory, get_low_stock
 from alerts import get_expiration_alerts
 from forecasting import get_demand_forecast
@@ -17,9 +18,13 @@ from authentication import create_demo_users
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize the database and demo data on startup
+
     print("Initializing MediStock database...")
 
+    # Create tables and apply database migrations first.
+    create_tables()
+
+    # Load sample data and demo accounts.
     add_sample_data()
     create_demo_users()
 
@@ -35,7 +40,6 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Connect the procurement API
 app.include_router(procurement_router)
 
 

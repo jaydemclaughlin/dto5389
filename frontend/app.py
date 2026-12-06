@@ -2,6 +2,7 @@
 import streamlit as st
 import requests
 import pandas as pd
+import html
 from datetime import date, timedelta
 
 # --------------------------------------------------
@@ -16,6 +17,7 @@ st.set_page_config(
 
 API_URL = "http://127.0.0.1:8000"
 
+
 # --------------------------------------------------
 # SESSION STATE
 # --------------------------------------------------
@@ -25,6 +27,9 @@ if "token" not in st.session_state:
 
 if "user" not in st.session_state:
     st.session_state.user = None
+
+if "medistock_flash_message" not in st.session_state:
+    st.session_state.medistock_flash_message = None
 
 
 # --------------------------------------------------
@@ -77,6 +82,20 @@ def get_api_data(endpoint):
     )
 
 
+# --------------------------------------------------
+# AUTOMATIC DASHBOARD REFRESH
+# --------------------------------------------------
+
+def refresh_after_action(message):
+    """
+    Refresh the entire Streamlit application after a
+    successful action and display a confirmation message.
+    """
+
+    st.session_state["medistock_flash_message"] = message
+    st.rerun()
+
+
 def display_table(data, empty_message):
     if isinstance(data, list) and data:
         df = pd.DataFrame(data)
@@ -98,6 +117,339 @@ def display_table(data, empty_message):
 
 
 # --------------------------------------------------
+# PURCHASE ORDER CARD
+# --------------------------------------------------
+
+def render_purchase_order_card(order, heading=None):
+    """Render a purchase order as a styled HTML card."""
+
+    if not isinstance(order, dict):
+        st.info("Purchase order details are unavailable.")
+        return
+
+    def safe(value):
+        if value is None or value == "":
+            return "—"
+        return html.escape(str(value))
+
+    status = str(order.get("status", "Purchase Order")).strip()
+    status_lower = status.lower()
+
+    if (
+        "approved" in status_lower
+        or "received" in status_lower
+        or "valid" in status_lower
+    ):
+        status_class = "success"
+
+    elif (
+        "reject" in status_lower
+        or "invalid" in status_lower
+    ):
+        status_class = "danger"
+
+    else:
+        status_class = "pending"
+
+    order_number = order.get("order_id", "—")
+    title_text = heading or f"Purchase Order #{order_number}"
+
+    details = []
+
+    fields = [
+        ("Supplier", order.get("supplier_name")),
+        (
+            "Order date",
+            order.get("order_date") or order.get("created_at")
+        ),
+        ("Expected delivery", order.get("expected_delivery")),
+        ("Approved by", order.get("approved_by")),
+        (
+            "Total cost",
+            (
+                f'${float(order["total_cost"]):,.2f}'
+                if isinstance(order.get("total_cost"), (int, float))
+                else order.get("total_cost")
+            )
+        ),
+    ]
+
+    for label, value in fields:
+        if value is not None:
+            details.append(
+                f'<div class="medistock-detail">'
+                f'<span>{safe(label)}</span>'
+                f'<strong>{safe(value)}</strong>'
+                f'</div>'
+            )
+
+    # Purchase order items
+    item_rows = []
+
+    for item in order.get("items", []) or []:
+        if not isinstance(item, dict):
+            continue
+
+        item_name = (
+            item.get("supply_name")
+            or item.get("name")
+            or "Supply"
+        )
+
+        quantity = item.get(
+            "quantity",
+            item.get("ordered_quantity", "—")
+        )
+
+        unit = item.get("unit", "")
+        outstanding = item.get("outstanding_quantity")
+
+        quantity_text = f"{quantity} {unit}".strip()
+
+        if outstanding is not None:
+            quantity_text += f" ({outstanding} outstanding)"
+
+        item_rows.append(
+            "<tr>"
+            f"<td>{safe(item_name)}</td>"
+            f"<td>{safe(quantity_text)}</td>"
+            "</tr>"
+        )
+
+    items_html = ""
+
+    if item_rows:
+        items_html = (
+            '<div class="medistock-section-label">ORDER ITEMS</div>'
+            '<table class="medistock-items">'
+            '<thead><tr>'
+            '<th>Supply</th>'
+            '<th>Quantity</th>'
+            '</tr></thead><tbody>'
+            + "".join(item_rows)
+            + "</tbody></table>"
+        )
+
+    # Success or action message
+    message_html = ""
+
+    if order.get("message"):
+        message_html = (
+            f'<p class="medistock-message">'
+            f'{safe(order["message"])}'
+            f'</p>'
+        )
+
+    # Digital approval hash
+    hash_html = ""
+
+    if order.get("order_hash"):
+        hash_html = (
+            '<div class="medistock-hash">'
+            '<span>Digital approval hash</span>'
+            f'<code>{safe(order["order_hash"])}</code>'
+            '</div>'
+        )
+
+    # Digital signature verification
+    signature_html = ""
+
+    if "signature_valid" in order:
+        signature_text = (
+            "Valid"
+            if order["signature_valid"]
+            else "Not valid"
+        )
+
+        signature_html = (
+            '<div class="medistock-detail">'
+            '<span>Digital signature</span>'
+            f'<strong>{safe(signature_text)}</strong>'
+            '</div>'
+        )
+
+    html_card = f"""
+    <style>
+      .medistock-po {{
+        border: 1px solid #d9e2ec;
+        border-radius: 12px;
+        padding: 20px;
+        margin: 10px 0 18px 0;
+        background: var(--secondary-background-color);
+      }}
+
+      .medistock-po-top {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }}
+
+      .medistock-po-brand {{
+        color: var(--text-color);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+      }}
+
+      .medistock-po-title {{
+        color: var(--text-color);
+        font-size: 21px;
+        font-weight: 700;
+        margin: 4px 0 16px 0;
+      }}
+
+      .medistock-status {{
+        border-radius: 20px;
+        padding: 5px 11px;
+        font-size: 12px;
+        font-weight: 700;
+        display: inline-block;
+      }}
+
+      .medistock-status.success {{
+        background: #dcfce7;
+        color: #166534;
+      }}
+
+      .medistock-status.pending {{
+        background: #fef3c7;
+        color: #92400e;
+      }}
+
+      .medistock-status.danger {{
+        background: #fee2e2;
+        color: #991b1b;
+      }}
+
+      .medistock-details {{
+        display: grid;
+        grid-template-columns: repeat(
+            auto-fit,
+            minmax(150px, 1fr)
+        );
+        gap: 12px;
+        border-top: 1px solid #d9e2ec;
+        border-bottom: 1px solid #d9e2ec;
+        padding: 14px 0;
+        margin-bottom: 14px;
+      }}
+
+      .medistock-detail {{
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }}
+
+      .medistock-detail span,
+      .medistock-section-label,
+      .medistock-hash span {{
+        color: var(--text-color);
+        opacity: .68;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: .6px;
+      }}
+
+      .medistock-detail strong {{
+        color: var(--text-color);
+        font-size: 14px;
+      }}
+
+      .medistock-items {{
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 8px;
+      }}
+
+      .medistock-items th,
+      .medistock-items td {{
+        text-align: left;
+        padding: 9px;
+        border-bottom: 1px solid #d9e2ec;
+        color: var(--text-color);
+        font-size: 13px;
+      }}
+
+      .medistock-items th {{
+        font-size: 11px;
+        text-transform: uppercase;
+        opacity: .7;
+      }}
+
+      .medistock-message {{
+        color: var(--text-color);
+        font-size: 13px;
+        margin: 12px 0 0;
+      }}
+
+      .medistock-hash {{
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        margin-top: 14px;
+      }}
+
+      .medistock-hash code {{
+        font-size: 11px;
+        overflow-wrap: anywhere;
+        color: var(--text-color);
+      }}
+    </style>
+
+    <div class="medistock-po">
+
+      <div class="medistock-po-top">
+        <span class="medistock-po-brand">
+          MEDISTOCK · HOSPITAL PROCUREMENT
+        </span>
+
+        <span class="medistock-status {status_class}">
+          {safe(status)}
+        </span>
+      </div>
+
+      <div class="medistock-po-title">
+        {safe(title_text)}
+      </div>
+
+      <div class="medistock-details">
+        {''.join(details)}
+        {signature_html}
+      </div>
+
+      {items_html}
+      {message_html}
+      {hash_html}
+
+    </div>
+    """
+
+    st.html(html_card)
+
+
+def display_purchase_orders(
+    orders,
+    empty_message="No purchase orders found."
+):
+    """Display purchase order history as individual styled cards."""
+
+    if isinstance(orders, list) and orders:
+        for order in orders:
+            render_purchase_order_card(order)
+
+    elif isinstance(orders, list):
+        st.info(empty_message)
+
+    else:
+        st.warning(
+            "Purchase order information could not be retrieved."
+        )
+
+
+# --------------------------------------------------
 # LOGIN / LOGOUT
 # --------------------------------------------------
 
@@ -106,7 +458,6 @@ st.sidebar.title("🔐 MediStock Login")
 if st.session_state.user is None:
 
     with st.sidebar.form("login_form"):
-
         username = st.text_input("Username")
 
         password = st.text_input(
@@ -120,7 +471,6 @@ if st.session_state.user is None:
         )
 
     if login_clicked:
-
         result = api_request(
             "POST",
             "/login",
@@ -132,10 +482,12 @@ if st.session_state.user is None:
         )
 
         if result and result.get("access_token"):
-
             st.session_state.token = result["access_token"]
-
             st.session_state.user = result["user"]
+
+            st.session_state["medistock_flash_message"] = (
+                "Successfully logged in to MediStock."
+            )
 
             st.rerun()
 
@@ -153,13 +505,17 @@ else:
         "Log Out",
         use_container_width=True
     ):
+        result = api_request("POST", "/logout")
 
-        api_request("POST", "/logout")
+        if result is not None:
+            st.session_state.token = None
+            st.session_state.user = None
 
-        st.session_state.token = None
-        st.session_state.user = None
+            st.session_state["medistock_flash_message"] = (
+                "You have successfully logged out."
+            )
 
-        st.rerun()
+            st.rerun()
 
 
 # --------------------------------------------------
@@ -235,6 +591,11 @@ st.success(
     f"Welcome, {st.session_state.user['username']}!"
 )
 
+if st.session_state.get("medistock_flash_message"):
+    st.success(
+        st.session_state.pop("medistock_flash_message")
+    )
+
 st.divider()
 
 
@@ -297,7 +658,6 @@ if isinstance(inventory, list) and isinstance(low_stock, list):
     )
 
 else:
-
     st.warning(
         "Inventory overview is unavailable."
     )
@@ -326,7 +686,6 @@ st.divider()
 st.header("⚠️ Low-Stock Alerts")
 
 if isinstance(low_stock, list) and low_stock:
-
     st.warning(
         f"{len(low_stock)} supply type(s) require attention."
     )
@@ -379,10 +738,8 @@ if isinstance(forecast, list) and forecast:
             st.subheader(item["supply_name"])
 
         with col2:
-
             if item["reorder_needed"]:
                 st.error("Reorder required")
-
             else:
                 st.success("Stock sufficient")
 
@@ -403,8 +760,12 @@ if isinstance(forecast, list) and forecast:
             f'{item["suggested_order_quantity"]} {item["unit"]}'
         )
 
-else:
+        if item.get("demand_source"):
+            st.caption(
+                f'Demand calculation: {item["demand_source"]}'
+            )
 
+else:
     st.info("No demand forecast data available.")
 
 
@@ -425,10 +786,174 @@ st.write(
 
 
 # --------------------------------------------------
-# EMPLOYEE: CREATE PURCHASE ORDERS
+# EMPLOYEE: EXPIRED INVENTORY AND DISPOSAL
 # --------------------------------------------------
 
 if user_role == "Inventory Employee":
+
+    st.header("🗑️ Expired Inventory & Disposal")
+
+    st.write(
+        "Review expired hospital supplies and record their "
+        "disposal to maintain accurate inventory and safety records."
+    )
+
+    expired_inventory = api_request(
+        "GET",
+        "/inventory/expired"
+    )
+
+    if isinstance(expired_inventory, list) and expired_inventory:
+
+        st.warning(
+            f"{len(expired_inventory)} expired batch(es) "
+            "require review."
+        )
+
+        st.subheader("Expired Batches")
+
+        display_table(
+            expired_inventory,
+            "No expired batches found."
+        )
+
+        st.divider()
+
+        st.subheader("Record Supply Disposal")
+
+        st.write(
+            "Select an expired batch and record how many units "
+            "have been physically disposed of."
+        )
+
+        def expired_batch_label(batch):
+            supply_name = batch.get(
+                "supply_name",
+                "Unknown Supply"
+            )
+
+            batch_number = batch.get(
+                "batch_number",
+                "Unknown Batch"
+            )
+
+            remaining = batch.get(
+                "remaining_quantity",
+                0
+            )
+
+            unit = batch.get("unit", "units")
+
+            expiration = batch.get(
+                "expiration_date",
+                "Unknown date"
+            )
+
+            return (
+                f"{supply_name} | Batch: {batch_number} | "
+                f"{remaining} {unit} remaining | "
+                f"Expired: {expiration}"
+            )
+
+        # Only batches with remaining quantity can be disposed.
+        disposable_batches = [
+            batch for batch in expired_inventory
+            if int(batch.get("remaining_quantity", 0) or 0) > 0
+        ]
+
+        if disposable_batches:
+
+            with st.form("record_disposal_form"):
+
+                selected_batch = st.selectbox(
+                    "Select expired batch",
+                    disposable_batches,
+                    format_func=expired_batch_label
+                )
+
+                remaining_quantity = int(
+                    selected_batch.get("remaining_quantity", 0)
+                )
+
+                unit = selected_batch.get("unit", "units")
+
+                disposal_quantity = st.number_input(
+                    f"Quantity to dispose ({unit})",
+                    min_value=1,
+                    max_value=remaining_quantity,
+                    value=remaining_quantity,
+                    step=1
+                )
+
+                disposal_reason = st.selectbox(
+                    "Reason for disposal",
+                    [
+                        "Expired",
+                        "Damaged",
+                        "Contaminated",
+                        "Recalled",
+                        "Other"
+                    ]
+                )
+
+                disposal_notes = st.text_area(
+                    "Additional notes (optional)",
+                    placeholder=(
+                        "Enter any additional information "
+                        "about the disposal."
+                    )
+                )
+
+                disposal_submitted = st.form_submit_button(
+                    "🗑️ Record Disposal",
+                    use_container_width=True
+                )
+
+            if disposal_submitted:
+
+                disposal_payload = {
+                    "batch_id": selected_batch["batch_id"],
+                    "quantity": int(disposal_quantity),
+                    "reason": disposal_reason,
+                    "notes": disposal_notes.strip() or None
+                }
+
+                result = api_request(
+                    "POST",
+                    "/inventory/disposals",
+                    disposal_payload
+                )
+
+                if result:
+                    refresh_after_action(
+                        "Disposal recorded successfully. "
+                        "The disposal history and inventory have been refreshed."
+                    )
+
+        else:
+
+            st.info(
+                "There are no remaining quantities available "
+                "to dispose of in the listed expired batches."
+            )
+
+    elif isinstance(expired_inventory, list):
+
+        st.success(
+            "No expired inventory currently requires disposal."
+        )
+
+    else:
+
+        st.warning(
+            "Expired inventory could not be retrieved."
+        )
+
+    st.divider()
+
+    # --------------------------------------------------
+    # EMPLOYEE: CREATE PURCHASE ORDERS
+    # --------------------------------------------------
 
     st.header("📋 Restocking Recommendations")
 
@@ -518,19 +1043,136 @@ if user_role == "Inventory Employee":
                 )
 
                 if result:
-
-                    st.success(
+                    refresh_after_action(
                         f'Purchase Order #{result["order_id"]} '
-                        "created successfully!"
+                        "created successfully! Dashboard refreshed."
                     )
-
-                    st.json(result)
 
         elif not order_options:
 
             st.success(
                 "No additional orders are currently required."
             )
+
+    # --------------------------------------------------
+    # MANUAL PURCHASE ORDER FOR ANY INVENTORY ITEM
+    # --------------------------------------------------
+
+    st.subheader("🛒 Create a Manual Purchase Order")
+
+    all_inventory = api_request(
+        "GET",
+        "/inventory"
+    )
+
+    if isinstance(all_inventory, list) and all_inventory:
+
+        if isinstance(suppliers, list) and suppliers:
+
+            def get_supply_name(item):
+                return (
+                    item.get("supply_name")
+                    or item.get("name")
+                    or item.get("item_name")
+                    or item.get("supply")
+                    or "Unknown Supply"
+                )
+
+            def get_supply_id(item):
+                return (
+                    item.get("supply_id")
+                    or item.get("id")
+                )
+
+            def get_supply_unit(item):
+                return item.get("unit") or "units"
+
+            with st.form("manual_create_order_form"):
+
+                selected_supply = st.selectbox(
+                    "Select any hospital supply",
+                    all_inventory,
+                    format_func=lambda item: get_supply_name(item)
+                )
+
+                selected_supplier = st.selectbox(
+                    "Select supplier",
+                    suppliers,
+                    format_func=lambda supplier: (
+                        supplier["supplier_name"]
+                    )
+                )
+
+                default_quantity = 1
+
+                if selected_supply.get("suggested_quantity"):
+                    default_quantity = max(
+                        1,
+                        int(selected_supply["suggested_quantity"])
+                    )
+
+                quantity = st.number_input(
+                    f"Order quantity ({get_supply_unit(selected_supply)})",
+                    min_value=1,
+                    value=default_quantity,
+                    step=1
+                )
+
+                manual_submitted = st.form_submit_button(
+                    "Create Purchase Order"
+                )
+
+            if manual_submitted:
+
+                selected_supply_id = get_supply_id(
+                    selected_supply
+                )
+
+                if selected_supply_id is None:
+
+                    st.error(
+                        "Could not identify the selected supply."
+                    )
+
+                else:
+
+                    payload = {
+                        "supplier_id": selected_supplier["supplier_id"],
+                        "items": [
+                            {
+                                "supply_id": selected_supply_id,
+                                "quantity": int(quantity)
+                            }
+                        ]
+                    }
+
+                    result = api_request(
+                        "POST",
+                        "/purchase-orders",
+                        payload
+                    )
+
+                    if result:
+                        refresh_after_action(
+                            f'Purchase Order #{result["order_id"]} '
+                            "created successfully! Dashboard refreshed."
+                        )
+
+        else:
+
+            st.warning(
+                "Supplier information is unavailable."
+            )
+
+    else:
+
+        st.info(
+            "Inventory information is unavailable for manual ordering."
+        )
+
+    # --------------------------------------------------
+    # EMPLOYEE PURCHASE ORDER HISTORY
+    # --------------------------------------------------
 
     st.subheader("📦 Purchase Orders")
 
@@ -540,18 +1182,232 @@ if user_role == "Inventory Employee":
     )
 
     if isinstance(orders, list):
-
-        display_table(
+        display_purchase_orders(
             orders,
             "No purchase orders found."
         )
 
 
 # --------------------------------------------------
-# MANAGER: APPROVE OR REJECT ORDERS
+# MANAGER: INVENTORY PLANNING, DISPOSAL HISTORY
+# AND ORDER APPROVALS
 # --------------------------------------------------
 
 elif user_role == "Department Manager":
+
+    # --------------------------------------------------
+    # INVENTORY PLANNING & DEMAND MANAGEMENT
+    # --------------------------------------------------
+
+    st.header("📊 Inventory Planning & Demand Management")
+
+    st.write(
+        "Department managers can update estimated monthly demand, "
+        "reorder points and target stock levels as hospital needs change. "
+        "These settings influence demand forecasts and restocking recommendations."
+    )
+
+    planning = api_request(
+        "GET",
+        "/management/inventory-planning"
+    )
+
+    if isinstance(planning, list) and planning:
+
+        st.subheader("Current Inventory Planning")
+
+        planning_display = []
+
+        for item in planning:
+            planning_display.append({
+                "Supply": item.get("supply_name"),
+                "Current Stock": item.get("current_stock"),
+                "Estimated Monthly Demand": item.get(
+                    "estimated_monthly_demand"
+                ),
+                "Demand Source": item.get("demand_source"),
+                "Reorder Point": item.get("reorder_point"),
+                "Target Stock": item.get("target_stock")
+            })
+
+        st.dataframe(
+            pd.DataFrame(planning_display),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.divider()
+
+        st.subheader("Update Supply Planning")
+
+        selected_supply = st.selectbox(
+            "Select a supply to update",
+            planning,
+            format_func=lambda item: item["supply_name"]
+        )
+
+        with st.form("update_inventory_planning_form"):
+
+            st.write(
+                f'**Updating: {selected_supply["supply_name"]}**'
+            )
+
+            st.caption(
+                "These are planning estimates, not actual stock counts. "
+                "Actual stock changes when supplies are used or deliveries "
+                "are received."
+            )
+
+            estimated_demand = st.number_input(
+                "Estimated monthly demand",
+                min_value=0.0,
+                value=float(
+                    selected_supply.get(
+                        "estimated_monthly_demand",
+                        0
+                    ) or 0
+                ),
+                step=1.0,
+                help=(
+                    "Expected quantity of this supply used each month."
+                )
+            )
+
+            reorder_point = st.number_input(
+                "Reorder point",
+                min_value=0,
+                value=int(
+                    selected_supply.get("reorder_point", 0) or 0
+                ),
+                step=1,
+                help=(
+                    "When stock reaches this level, the system "
+                    "flags the supply for replenishment."
+                )
+            )
+
+            target_stock = st.number_input(
+                "Target stock level",
+                min_value=0,
+                value=int(
+                    selected_supply.get("target_stock", 0) or 0
+                ),
+                step=1,
+                help=(
+                    "The desired stock level after replenishment."
+                )
+            )
+
+            save_planning = st.form_submit_button(
+                "💾 Save Planning Changes",
+                use_container_width=True
+            )
+
+        if save_planning:
+
+            if target_stock < reorder_point:
+
+                st.error(
+                    "Target stock must be greater than or equal "
+                    "to the reorder point."
+                )
+
+            else:
+
+                result = api_request(
+                    "PATCH",
+                    (
+                        "/management/inventory-planning/"
+                        f'{selected_supply["supply_id"]}'
+                    ),
+                    {
+                        "estimated_monthly_demand": float(
+                            estimated_demand
+                        ),
+                        "reorder_point": int(reorder_point),
+                        "target_stock": int(target_stock)
+                    }
+                )
+
+                if result:
+                    refresh_after_action(
+                        "Inventory planning updated successfully. "
+                        "Forecasts and restocking recommendations refreshed."
+                    )
+
+    elif planning == []:
+
+        st.info(
+            "There are no supplies available to configure."
+        )
+
+    st.caption(
+        "Planning changes are restricted to Department Managers "
+        "and recorded in the system audit log."
+    )
+
+    st.divider()
+
+    # --------------------------------------------------
+    # MANAGER: DISPOSAL HISTORY
+    # --------------------------------------------------
+
+    st.header("🗑️ Expired Inventory Disposal History")
+
+    st.write(
+        "Review expired supplies that have been removed from "
+        "hospital inventory. This provides management with an "
+        "auditable record of disposal activity."
+    )
+
+    disposal_history = api_request(
+        "GET",
+        "/management/disposal-history"
+    )
+
+    if isinstance(disposal_history, list) and disposal_history:
+
+        total_disposed = sum(
+            int(item.get("quantity", 0) or 0)
+            for item in disposal_history
+        )
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "Disposal Records",
+            len(disposal_history)
+        )
+
+        col2.metric(
+            "Total Quantity Disposed",
+            f"{total_disposed:,}"
+        )
+
+        st.subheader("Disposal Records")
+
+        display_table(
+            disposal_history,
+            "No disposal records found."
+        )
+
+    elif isinstance(disposal_history, list):
+
+        st.success(
+            "No supply disposal records have been recorded yet."
+        )
+
+    else:
+
+        st.warning(
+            "Disposal history could not be retrieved."
+        )
+
+    st.divider()
+
+    # --------------------------------------------------
+    # PURCHASE ORDER APPROVALS
+    # --------------------------------------------------
 
     st.header("📝 Purchase Order Approval")
 
@@ -586,7 +1442,7 @@ elif user_role == "Department Manager":
 
             if order_details:
 
-                st.json(order_details)
+                render_purchase_order_card(order_details)
 
                 col1, col2 = st.columns(2)
 
@@ -603,12 +1459,10 @@ elif user_role == "Department Manager":
                         )
 
                         if result:
-
-                            st.success(
-                                "Purchase order approved!"
+                            refresh_after_action(
+                                "Purchase order approved successfully! "
+                                "Dashboard refreshed."
                             )
-
-                            st.json(result)
 
                 with col2:
 
@@ -639,12 +1493,10 @@ elif user_role == "Department Manager":
                             )
 
                             if result:
-
-                                st.success(
-                                    "Purchase order rejected."
+                                refresh_after_action(
+                                    "Purchase order rejected successfully. "
+                                    "Dashboard refreshed."
                                 )
-
-                                st.json(result)
 
                 if st.button(
                     "🔏 Verify Digital Signature",
@@ -657,12 +1509,13 @@ elif user_role == "Department Manager":
                     )
 
                     if result:
-
-                        st.write(
-                            "Signature verification result:"
+                        render_purchase_order_card(
+                            result,
+                            heading=(
+                                "Digital Signature Verification "
+                                f"· Order #{selected_order_id}"
+                            )
                         )
-
-                        st.json(result)
 
         else:
 
@@ -672,7 +1525,7 @@ elif user_role == "Department Manager":
 
         st.subheader("All Purchase Orders")
 
-        display_table(
+        display_purchase_orders(
             orders,
             "No purchase orders found."
         )
@@ -717,7 +1570,7 @@ elif user_role == "Inventory Receiver":
 
             if order_details:
 
-                st.json(order_details)
+                render_purchase_order_card(order_details)
 
                 outstanding_items = [
                     item for item in order_details.get("items", [])
@@ -788,16 +1641,10 @@ elif user_role == "Inventory Receiver":
                             )
 
                             if result:
-
-                                st.success(
-                                    "Delivery recorded successfully!"
-                                )
-
-                                st.json(result)
-
-                                st.info(
-                                    "Refresh the dashboard to see "
-                                    "the updated inventory."
+                                refresh_after_action(
+                                    "Delivery recorded successfully. "
+                                    "Inventory, expiration alerts and "
+                                    "purchase order details have been refreshed."
                                 )
 
                 else:
@@ -815,20 +1662,23 @@ elif user_role == "Inventory Receiver":
 
         st.subheader("All Purchase Orders")
 
-        display_table(
+        display_purchase_orders(
             orders,
             "No purchase orders found."
         )
 
 
 # --------------------------------------------------
-# REFRESH DASHBOARD
+# MANUAL DASHBOARD REFRESH
 # --------------------------------------------------
 
 st.divider()
 
 if st.button("🔄 Refresh Dashboard"):
-    st.rerun()
+
+    refresh_after_action(
+        "Dashboard refreshed successfully."
+    )
 
 st.caption(
     "MediStock | Hospital Inventory Management "

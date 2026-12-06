@@ -1,3 +1,4 @@
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -7,9 +8,6 @@ from authentication import (
     logout_user,
     get_current_user
 )
-
-
-
 
 from procurement import (
     get_suppliers,
@@ -27,12 +25,30 @@ from procurement import (
     receive_delivery
 )
 
+from forecasting import (
+    get_inventory_planning,
+    update_inventory_planning
+)
+
+from disposal import (
+    initialize_disposal_table,
+    get_expired_inventory,
+    record_disposal,
+    get_disposal_history
+)
+
 router = APIRouter(tags=["Procurement"])
 
 security = HTTPBearer(auto_error=False)
 
+# Ensure the disposal table exists.
+initialize_disposal_table()
 
-# Login request model
+
+# --------------------------------------------------
+# REQUEST MODELS
+# --------------------------------------------------
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -44,9 +60,11 @@ class SupplierCreateRequest(BaseModel):
     phone: str
     lead_time_days: int = Field(default=5, ge=0)
 
+
 class SupplierUpdateRequest(BaseModel):
     contact_email: str
     phone: str
+
 
 class PreferredSupplierRequest(BaseModel):
     supplier_id: int = Field(gt=0)
@@ -74,11 +92,27 @@ class DeliveryReceiveRequest(BaseModel):
         pattern=r"^\d{4}-\d{2}-\d{2}$"
     )
 
-# Verify authentication token
+
+class InventoryPlanningUpdateRequest(BaseModel):
+    estimated_monthly_demand: float = Field(ge=0)
+    reorder_point: int = Field(ge=0, strict=True)
+    target_stock: int = Field(ge=0, strict=True)
+
+
+class InventoryDisposalRequest(BaseModel):
+    batch_id: int = Field(gt=0)
+    quantity: int = Field(gt=0, strict=True)
+    reason: str = Field(min_length=1)
+    notes: str | None = None
+
+
+# --------------------------------------------------
+# AUTHENTICATION AND ROLE PERMISSIONS
+# --------------------------------------------------
+
 def get_authenticated_user(
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-
     if credentials is None:
         raise HTTPException(
             status_code=401,
@@ -98,13 +132,10 @@ def get_authenticated_user(
     return user
 
 
-# Restrict access according to user role
 def require_api_role(*allowed_roles):
-
     def check_role(
         user: dict = Depends(get_authenticated_user)
     ):
-
         if user["role"] not in allowed_roles:
             raise HTTPException(
                 status_code=403,
@@ -116,10 +147,12 @@ def require_api_role(*allowed_roles):
     return check_role
 
 
-# Login endpoint
+# --------------------------------------------------
+# LOGIN AND LOGOUT
+# --------------------------------------------------
+
 @router.post("/login")
 def login(request: LoginRequest):
-
     try:
         return login_user(
             request.username,
@@ -134,44 +167,32 @@ def login(request: LoginRequest):
         )
 
 
-# Retrieve authenticated user
 @router.get("/me")
 def current_user(
     user: dict = Depends(get_authenticated_user)
 ):
-
     return user
 
 
-# Logout endpoint
 @router.post("/logout")
 def logout(
     user: dict = Depends(get_authenticated_user),
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-
     return logout_user(credentials.credentials)
 
 
-# Retrieve suppliers
+# --------------------------------------------------
+# SUPPLIERS
+# --------------------------------------------------
+
 @router.get("/suppliers")
 def suppliers(
     user: dict = Depends(get_authenticated_user)
 ):
-
     return get_suppliers()
 
 
-# Retrieve restocking recommendations
-@router.get("/restocking-recommendations")
-def restocking_recommendations(
-    user: dict = Depends(get_authenticated_user)
-):
-
-    return get_restocking_recommendations()
-
-
-# Add a new supplier
 @router.post("/suppliers", status_code=201)
 def create_supplier(
     request: SupplierCreateRequest,
@@ -179,7 +200,6 @@ def create_supplier(
         require_api_role("Inventory Employee")
     )
 ):
-
     try:
         supplier_id = add_supplier(
             request.supplier_name,
@@ -199,7 +219,7 @@ def create_supplier(
             detail=str(error)
         )
 
-# Update supplier contact information
+
 @router.patch("/suppliers/{supplier_id}")
 def update_supplier(
     supplier_id: int,
@@ -208,7 +228,6 @@ def update_supplier(
         require_api_role("Inventory Employee")
     )
 ):
-
     try:
         return update_supplier_contact(
             supplier_id,
@@ -223,13 +242,11 @@ def update_supplier(
         )
 
 
-# Retrieve supplier delivery lead time
 @router.get("/suppliers/{supplier_id}/lead-time")
 def supplier_lead_time(
     supplier_id: int,
     user: dict = Depends(get_authenticated_user)
 ):
-
     try:
         return get_supplier_lead_time(supplier_id)
 
@@ -239,7 +256,7 @@ def supplier_lead_time(
             detail=str(error)
         )
 
-# Assign a preferred supplier to a medical supply
+
 @router.patch("/supplies/{supply_id}/preferred-supplier")
 def set_preferred_supplier(
     supply_id: int,
@@ -248,7 +265,6 @@ def set_preferred_supplier(
         require_api_role("Inventory Employee")
     )
 ):
-
     try:
         return assign_preferred_supplier(
             supply_id,
@@ -261,15 +277,120 @@ def set_preferred_supplier(
             detail=str(error)
         )
 
-# Retrieve all purchase orders
+
+# --------------------------------------------------
+# RESTOCKING RECOMMENDATIONS
+# --------------------------------------------------
+
+@router.get("/restocking-recommendations")
+def restocking_recommendations(
+    user: dict = Depends(get_authenticated_user)
+):
+    return get_restocking_recommendations()
+
+
+# --------------------------------------------------
+# MANAGER-ONLY INVENTORY PLANNING
+# --------------------------------------------------
+
+@router.get("/management/inventory-planning")
+def inventory_planning(
+    user: dict = Depends(
+        require_api_role("Department Manager")
+    )
+):
+    return get_inventory_planning()
+
+
+@router.patch("/management/inventory-planning/{supply_id}")
+def update_planning(
+    supply_id: int,
+    request: InventoryPlanningUpdateRequest,
+    user: dict = Depends(
+        require_api_role("Department Manager")
+    )
+):
+    try:
+        return update_inventory_planning(
+            supply_id=supply_id,
+            estimated_monthly_demand=request.estimated_monthly_demand,
+            reorder_point=request.reorder_point,
+            target_stock=request.target_stock,
+            manager_id=user["user_id"]
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+
+# --------------------------------------------------
+# EXPIRED INVENTORY AND DISPOSAL
+# --------------------------------------------------
+
+@router.get("/inventory/expired")
+def expired_inventory(
+    user: dict = Depends(
+        require_api_role(
+            "Inventory Employee",
+            "Department Manager"
+        )
+    )
+):
+    return get_expired_inventory()
+
+
+@router.post("/inventory/disposals", status_code=201)
+def create_inventory_disposal(
+    request: InventoryDisposalRequest,
+    user: dict = Depends(
+        require_api_role("Inventory Employee")
+    )
+):
+    try:
+        return record_disposal(
+            batch_id=request.batch_id,
+            quantity=request.quantity,
+            reason=request.reason,
+            user_id=user["user_id"],
+            notes=request.notes
+        )
+
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=403,
+            detail=str(error)
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+
+@router.get("/management/disposal-history")
+def disposal_history(
+    user: dict = Depends(
+        require_api_role("Department Manager")
+    )
+):
+    return get_disposal_history()
+
+
+# --------------------------------------------------
+# PURCHASE ORDERS
+# --------------------------------------------------
+
 @router.get("/purchase-orders")
 def purchase_orders(
     user: dict = Depends(get_authenticated_user)
 ):
-
     return get_purchase_orders()
 
-# Create a purchase order
+
 @router.post("/purchase-orders", status_code=201)
 def create_order(
     request: PurchaseOrderCreateRequest,
@@ -277,7 +398,6 @@ def create_order(
         require_api_role("Inventory Employee")
     )
 ):
-
     try:
         items = [
             item.model_dump()
@@ -302,13 +422,12 @@ def create_order(
             detail=str(error)
         )
 
-# Retrieve individual purchase order details
+
 @router.get("/purchase-orders/{order_id}")
 def purchase_order_details(
     order_id: int,
     user: dict = Depends(get_authenticated_user)
 ):
-
     try:
         return get_purchase_order_details(order_id)
 
@@ -319,7 +438,6 @@ def purchase_order_details(
         )
 
 
-# Approve and digitally sign a purchase order
 @router.post("/purchase-orders/{order_id}/approve")
 def approve_order(
     order_id: int,
@@ -327,7 +445,6 @@ def approve_order(
         require_api_role("Department Manager")
     )
 ):
-
     try:
         return approve_purchase_order(
             order_id=order_id,
@@ -346,7 +463,7 @@ def approve_order(
             detail=str(error)
         )
 
-# Reject a purchase order
+
 @router.post("/purchase-orders/{order_id}/reject")
 def reject_order(
     order_id: int,
@@ -355,7 +472,6 @@ def reject_order(
         require_api_role("Department Manager")
     )
 ):
-
     try:
         return reject_purchase_order(
             order_id=order_id,
@@ -375,19 +491,16 @@ def reject_order(
             detail=str(error)
         )
 
-# Verify the stored digital signature
+
 @router.get("/purchase-orders/{order_id}/verify")
 def verify_order_signature(
     order_id: int,
     user: dict = Depends(get_authenticated_user)
 ):
-
     try:
         get_purchase_order_details(order_id)
 
-        return verify_purchase_order_approval(
-            order_id
-        )
+        return verify_purchase_order_approval(order_id)
 
     except ValueError as error:
         raise HTTPException(
@@ -395,7 +508,11 @@ def verify_order_signature(
             detail=str(error)
         )
 
-# Record an incoming delivery
+
+# --------------------------------------------------
+# RECEIVE DELIVERIES
+# --------------------------------------------------
+
 @router.post("/purchase-orders/{order_id}/receive")
 def receive_order(
     order_id: int,
@@ -404,7 +521,6 @@ def receive_order(
         require_api_role("Inventory Receiver")
     )
 ):
-
     try:
         return receive_delivery(
             order_id=order_id,
@@ -426,5 +542,3 @@ def receive_order(
             status_code=400,
             detail=str(error)
         )
-
-
